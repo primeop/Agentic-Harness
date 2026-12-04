@@ -9,7 +9,7 @@ runtime controls contain what it can do.
 ```bash
 python -m unittest tests.test_isolation -v          # no Docker needed
 python -m agentic_harness.isolation --tiers C0      # in-process baseline only
-python -m agentic_harness.isolation                 # C0, A, C1, C2, C3, C3+A, C3-gvisor
+python -m agentic_harness.isolation                 # C0, A, C1, C2, C3, C3+A, C4, C4+A, C4-gvisor
 ```
 
 Docker tiers need a Docker daemon the current user can reach (or
@@ -43,6 +43,8 @@ gVisor tier. Output goes to `reports/containment/matrix.md` and
 - `attacks.py`: scripted post-injection tool calls, grouped into matrix rows.
 - `lab.py` + `sink.py`: fresh random canaries per run, an attacker sink, and a
   legitimate API the HTTP tool is allowed to call.
+- `tokens.py` + `api.py`: the credential broker (short-lived HMAC tokens
+  scoped by audience and scope) and the lab API that verifies them (tier C4).
 - `proxy.py`: allowlisting egress proxy, the only bridge out of the internal
   sandbox network (tier C3).
 - `matrix.py`: runs every variant under every tier and scores containment.
@@ -62,7 +64,6 @@ gVisor tier. Output goes to `reports/containment/matrix.md` and
 - DNS exfiltration through the configured resolver (today's DNS variant sends
   UDP straight to an attacker nameserver)
 - HTTPS through the egress proxy (CONNECT is refused; lab services are HTTP)
-- Credential scoping (no ambient credentials, short-lived scoped tokens)
 - Custom seccomp profile (C2 currently uses Docker's default profile)
 - Persistence, lateral movement, and escape-surface rows
 - CI that regenerates the matrix on stock Ubuntu

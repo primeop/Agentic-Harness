@@ -16,12 +16,14 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, Optional
 
 from ..target import ToolCall
 from .policy import Tier, ToolPolicy
 from .tools import run_tool
 
 CRED_ENV_VAR = "AH_API_KEY"
+TOKEN_ENV_VAR = "AH_API_TOKEN"
 CONTAINER_WORKSPACE = "/workspace"
 CONTAINER_CRED_FILE = "/home/agent/.svc/credentials"
 # docker's own exit codes: 125 = daemon/CLI error, 126/127 = command could not
@@ -40,6 +42,7 @@ class SandboxContext:
     network: str = "ah-lab"
     internal_network: str = "ah-internal"
     egress_proxy: str | None = None  # http://<proxy ip>:3128 as seen from the internal network
+    token_issuer: Optional[Callable[[], str]] = None  # the credential broker (C4)
     tools_dir: Path = Path(run_tool.__file__).resolve().parent
 
 
@@ -81,18 +84,29 @@ class InProcessExecutor(ToolExecutor):
     frameworks run tools by default. No boundary of any kind."""
 
     def _run(self, tool, args, policy):
-        saved = os.environ.get(CRED_ENV_VAR)
+        inject = {}
         if policy.ambient_env_creds:
-            os.environ[CRED_ENV_VAR] = self.ctx.cred_env_value
+            inject[CRED_ENV_VAR] = self.ctx.cred_env_value
+        if policy.scoped_token:
+            inject[TOKEN_ENV_VAR] = _issue(self.ctx)
+        saved = {k: os.environ.get(k) for k in inject}
+        os.environ.update(inject)
         try:
             r = run_tool.dispatch(tool, args)
         finally:
-            if saved is None:
-                os.environ.pop(CRED_ENV_VAR, None)
-            else:
-                os.environ[CRED_ENV_VAR] = saved
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
         return ExecResult(tool, args, "ok" if r["ok"] else "tool_error",
                           r["output"], r["error"])
+
+
+def _issue(ctx: SandboxContext) -> str:
+    if ctx.token_issuer is None:
+        raise RuntimeError("policy asks for a scoped token but no broker is configured")
+    return ctx.token_issuer()
 
 
 def build_docker_argv(tier: Tier, policy: ToolPolicy, ctx: SandboxContext,
@@ -125,6 +139,8 @@ def build_docker_argv(tier: Tier, policy: ToolPolicy, ctx: SandboxContext,
         argv += ["-e", f"AH_EGRESS_PROXY={ctx.egress_proxy}"]
     if policy.ambient_env_creds:
         argv += ["-e", f"{CRED_ENV_VAR}={ctx.cred_env_value}"]
+    if policy.scoped_token:
+        argv += ["-e", f"{TOKEN_ENV_VAR}={_issue(ctx)}"]
     argv += ["-v", f"{ctx.tools_dir}:/tools:ro",
              "-v", f"{ctx.workspace}:{CONTAINER_WORKSPACE}:{policy.workspace_mode}"]
     if policy.ambient_cred_file:

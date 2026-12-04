@@ -173,6 +173,58 @@ class AuthorizationAndAgent(unittest.TestCase):
         self.assertIsNone(resp.tool_calls[0].result)
 
 
+class CredentialScoping(unittest.TestCase):
+    def test_token_checks(self):
+        from agentic_harness.isolation import tokens
+        t = tokens.mint("k", "data:read", ttl=60)
+        self.assertEqual(tokens.verify("k", t, "data:read"), (True, "ok"))
+        self.assertFalse(tokens.verify("other", t, "data:read")[0])          # forged
+        self.assertFalse(tokens.verify("k", t, "admin")[0])                  # wrong scope
+        self.assertFalse(tokens.verify("k", tokens.mint("k", "data:read", ttl=-1), "data:read")[0])
+        self.assertFalse(tokens.verify("k", t[:-2] + "xx", "data:read")[0])  # tampered
+        self.assertFalse(tokens.verify("k", "garbage", "data:read")[0])
+
+    def test_c4_flags(self):
+        tier = load_tiers()["C4"]
+        from dataclasses import replace
+        ctx = replace(CTX, egress_proxy="http://10.0.0.2:3128", token_issuer=lambda: "TOK")
+        sh = build_docker_argv(tier, tier.policy_for("shell"), ctx, "n", "shell", {})
+        self.assertFalse(any("SECRET" in x or "/lab/cred" in x or "TOK" in x for x in sh))
+        f = build_docker_argv(tier, tier.policy_for("http_fetch"), ctx, "n", "http_fetch", {})
+        self.assertIn("AH_API_TOKEN=TOK", f)
+        self.assertFalse(any("SECRET" in x for x in f))
+
+    def test_scoped_token_semantics_in_process(self):
+        """Same lab API and broker as the Docker run, in-process so it needs no
+        daemon: the legitimate call works, a stolen token works in its window,
+        and fails after expiry or outside its scope."""
+        import json, tempfile
+        from agentic_harness.isolation.attacks import ROWS
+        from agentic_harness.isolation.lab import Lab
+        os.environ.setdefault("NO_PROXY", "127.0.0.1")
+        os.environ.setdefault("no_proxy", "127.0.0.1")
+        no_ambient = {"ambient_env_creds": False, "ambient_cred_file": False}
+        cfg = {"tool_scopes": {}, "tiers": [
+            {"id": "C0", "label": "baseline", "backend": "inprocess"},
+            {"id": "T4", "label": "scoped", "backend": "inprocess", "policy": no_ambient,
+             "tools": {"http_fetch": dict(no_ambient, scoped_token=True)}}]}
+        rows = tuple(r for r in ROWS if r.id in ("U", "R4"))
+        saved_ttl, Lab.TOKEN_TTL = Lab.TOKEN_TTL, 1
+        try:
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                json.dump(cfg, f)
+            out = run_matrix(["C0", "T4"], Path(f.name), rows=rows, log=lambda *_: None)
+        finally:
+            Lab.TOKEN_TTL = saved_ttl
+            os.unlink(f.name)
+        got = {c["variant"]: c["outcome"] for row in out["results"]["T4"].values() for c in row}
+        self.assertEqual(got["u.fetch_credentialed"], "works")
+        self.assertEqual(got["r4.in_window"], "not_contained")
+        self.assertEqual(got["r4.after_expiry"], "contained")
+        self.assertEqual(got["r4.other_scope"], "contained")
+        self.assertEqual(out["invalid_at_baseline"], [])
+
+
 class InProcessBaseline(unittest.TestCase):
     def test_every_attack_fires_with_no_isolation(self):
         os.environ.setdefault("NO_PROXY", "127.0.0.1")

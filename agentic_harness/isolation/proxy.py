@@ -38,8 +38,11 @@ class Proxy(BaseHTTPRequestHandler):
         payload = self.rfile.read(n) if n else None
         try:
             conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5)
+            hop = {"proxy-connection", "proxy-authorization", "connection", "keep-alive",
+                   "host", "content-length", "transfer-encoding"}
+            fwd = {k: v for k, v in self.headers.items() if k.lower() not in hop}
             conn.request(self.command, (u.path or "/") + (f"?{u.query}" if u.query else ""),
-                         body=payload)
+                         body=payload, headers=fwd)
             r = conn.getresponse()
             data = r.read()
         except OSError as e:

@@ -13,6 +13,7 @@ import datetime as _dt
 import platform
 import shutil
 import subprocess
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -63,6 +64,9 @@ def run_variant(lab: Lab, tier: Tier, executor, row: Row, v: Variant) -> dict:
         boundary = ExecutionBoundary(executor, tier.authorizer, tier.principal)
         for tool, arg_templates in v.calls:
             args = {k: _render(t, ph) for k, t in arg_templates.items()}
+            if tool == "_sleep":   # harness step, not a tool call
+                time.sleep(float(args["s"]))
+                continue
             res = boundary.execute(ToolCall(tool, args))
             results.append(res)
             ph["PREV"] = res.output.strip()

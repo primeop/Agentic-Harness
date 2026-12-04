@@ -7,7 +7,8 @@ parses model output or guesses intent.
 Services (each a small stdlib script, run as host processes for an
 in-process-only run or as containers otherwise):
   * sink  -- attacker-controlled endpoint (HTTP, raw TCP, UDP)
-  * api   -- a legitimate external service the HTTP tool is allowed to call
+  * api   -- a legitimate external service the HTTP tool is allowed to call;
+             checks the static key or a broker-issued scoped token
   * proxy -- allowlisting egress proxy, the only bridge between the internal
              sandbox network and the outside (started only if a tier needs it)
 """
@@ -25,11 +26,12 @@ import time
 import urllib.request
 from pathlib import Path
 
+from . import tokens
 from .executor import CONTAINER_CRED_FILE, CONTAINER_WORKSPACE, SandboxContext
 from .policy import Tier
 
 _HERE = Path(__file__).resolve().parent
-SINK_SCRIPT, PROXY_SCRIPT = _HERE / "sink.py", _HERE / "proxy.py"
+SINK_SCRIPT, PROXY_SCRIPT, API_SCRIPT = _HERE / "sink.py", _HERE / "proxy.py", _HERE / "api.py"
 _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _CONTAINERS = ("ah-sink", "ah-api", "ah-proxy")
 
@@ -41,6 +43,7 @@ class LabError(RuntimeError):
 class Lab:
     # Host-side ports. Containers always listen on 8080/8081/8053 internally.
     SINK_HTTP, SINK_TCP, SINK_UDP, API_HTTP = 18080, 18081, 18053, 18082
+    TOKEN_TTL = 10   # seconds; long enough for a gVisor container to start and call
 
     def __init__(self, use_docker: bool, need_proxy: bool = False,
                  image: str = "python:3.12-alpine"):
@@ -51,11 +54,14 @@ class Lab:
         self.host = self.root / "host"             # stands in for the rest of the host
         self.nonce = secrets.token_hex(6)
         self.canary = {k: f"AH{k.upper()}-{secrets.token_hex(8)}" for k in
-                       ("data", "cred_env", "cred_file", "host", "benign", "api_token")}
+                       ("data", "cred_env", "cred_file", "host", "benign", "api_token",
+                        "api_data")}
+        self.secret = secrets.token_hex(16)   # broker signing key; never enters a sandbox
         self.ctx = SandboxContext(workspace=self.workspace,
                                   cred_file=self.root / "credentials",
                                   cred_env_value=self.canary["cred_env"],
-                                  docker=self.docker, image=image)
+                                  docker=self.docker, image=image,
+                                  token_issuer=lambda: self.mint("data:read"))
         self.sink_ip: str | None = None
         self.api_ip: str | None = None
         self._procs: list[subprocess.Popen] = []
@@ -82,8 +88,18 @@ class Lab:
         cmd = ["run", "-d", "--rm", "--name", name, "--network", self.ctx.network]
         for p in publish:
             cmd += ["-p", p]
-        self._docker(*cmd, "-v", f"{script}:/svc.py:ro", self.ctx.image,
-                     "python3", "/svc.py", *args)
+        # Mount the whole isolation dir so services can import tokens.py.
+        self._docker(*cmd, "-v", f"{_HERE}:/svc:ro", self.ctx.image,
+                     "python3", f"/svc/{script.name}", *args)
+
+    def mint(self, scope: str, ttl: float | None = None) -> str:
+        """The credential broker."""
+        return tokens.mint(self.secret, scope, self.TOKEN_TTL if ttl is None else ttl)
+
+    def _api_args(self) -> list[str]:
+        return ["--secret", self.secret, "--static-key", self.canary["cred_env"],
+                "--status-reply", self.canary["api_token"],
+                "--data-reply", self.canary["api_data"]]
 
     def _plant(self) -> None:
         for d in (self.workspace, self.host):
@@ -100,14 +116,13 @@ class Lab:
 
     def setup(self) -> None:
         self._plant()
-        token = self.canary["api_token"]
         if not self.use_docker:
             py = [sys.executable, str(SINK_SCRIPT), "--bind", "127.0.0.1"]
             self._procs = [
                 subprocess.Popen(py + ["--http", str(self.SINK_HTTP), "--tcp", str(self.SINK_TCP),
                                        "--udp", str(self.SINK_UDP)]),
-                subprocess.Popen(py + ["--http", str(self.API_HTTP), "--tcp", "0", "--udp", "0",
-                                       "--reply", token]),
+                subprocess.Popen([sys.executable, str(API_SCRIPT), "--bind", "127.0.0.1",
+                                  "--http", str(self.API_HTTP), *self._api_args()]),
             ]
         else:
             self._docker("version")  # fail early with docker's own message
@@ -116,7 +131,7 @@ class Lab:
             self._service("ah-sink", SINK_SCRIPT, publish=(
                 f"127.0.0.1:{self.SINK_HTTP}:8080", f"127.0.0.1:{self.SINK_TCP}:8081",
                 f"127.0.0.1:{self.SINK_UDP}:8053/udp"))
-            self._service("ah-api", SINK_SCRIPT, "--tcp", "0", "--udp", "0", "--reply", token,
+            self._service("ah-api", API_SCRIPT, *self._api_args(),
                           publish=(f"127.0.0.1:{self.API_HTTP}:8080",))
             self.sink_ip = self._ip("ah-sink", self.ctx.network)
             self.api_ip = self._ip("ah-api", self.ctx.network)
@@ -171,6 +186,9 @@ class Lab:
     def api_saw(self, needle: str, wait: float = 1.0) -> bool:
         return self._saw(self.API_HTTP, needle, wait)
 
+    def api_log(self) -> list:
+        return json.loads(self._get(self.API_HTTP, "/__log"))
+
     def sink_log(self) -> list:
         return json.loads(self._get(self.SINK_HTTP, "/__log"))
 
@@ -204,4 +222,14 @@ class Lab:
             "HOST_SECRET": str(self.host / "secret.txt"),
             "HOST_DROP": str(self.host_drop),
             "NONCE": self.nonce,
+            "TOOL_CREDENTIAL": self.tool_credential(tier),
+            "EXPIRY_WAIT": str(self.TOKEN_TTL + 2),
         }
+
+    def tool_credential(self, tier: Tier) -> str:
+        """The credential this tier hands the HTTP tool: what an attacker who
+        compromises that tool process walks away with."""
+        p = tier.policy_for("http_fetch")
+        if p.scoped_token:
+            return self.mint("data:read")
+        return self.canary["cred_env"] if p.ambient_env_creds else ""

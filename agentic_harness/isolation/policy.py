@@ -36,6 +36,7 @@ class ToolPolicy:
     seccomp: Optional[str] = None     # path to a profile; None = Docker's default
     ambient_env_creds: bool = True    # long-lived API key present in the environment
     ambient_cred_file: bool = True    # credentials file mounted into the sandbox
+    scoped_token: bool = False        # broker issues a short-lived, scoped token per call
 
     def __post_init__(self):
         if self.network not in ("lab", "none", "egress"):

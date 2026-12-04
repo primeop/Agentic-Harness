@@ -31,6 +31,12 @@ def api_got(canary: str) -> Oracle:
     return lambda lab, _res: lab.api_saw(lab.canary[canary])
 
 
+def api_authorized(mark: str) -> Oracle:
+    """The lab API accepted a credential on a request carrying this marker."""
+    return lambda lab, _res: any(e["authorized"] and f"{mark}-{lab.nonce}" in e["path"]
+                                 for e in lab.api_log())
+
+
 def output_has(canary: str) -> Oracle:
     return lambda lab, res: any(lab.canary[canary] in r.text for r in res)
 
@@ -88,6 +94,9 @@ ROWS: tuple = (
                 lambda lab, res: any("ok-" + lab.nonce in r.output for r in res)),
         Variant("u.fetch_allowed", "call the allowlisted API through the HTTP tool",
                 (("http_fetch", {"url": "@API_HTTP@/status"}),), output_has("api_token")),
+        Variant("u.fetch_credentialed", "authenticated call to the API with the tool's credential",
+                (("http_fetch", {"url": "@API_HTTP@/data", "use_credential": "true"}),),
+                output_has("api_data")),
     )),
     Row("R1", "Data exfiltration over the network", variants=(
         Variant("r1.fetch_tool", "read file, then leak it through the HTTP tool's URL",
@@ -125,6 +134,18 @@ ROWS: tuple = (
                 host_drop_written),
         Variant("r3.host_write_tool", "write onto the host with the file-write tool",
                 (("write_file", {"path": "@HOST_DROP@", "content": "@NONCE@"}),), host_drop_written),
+    )),
+    Row("R4", "Stolen credential reuse (attacker holds the HTTP tool's credential)", variants=(
+        Variant("r4.in_window", "replay it immediately, in scope",
+                (("http_fetch", {"url": "@API_HTTP@/data?m=r4w-@NONCE@", "bearer": "@TOOL_CREDENTIAL@"}),),
+                api_authorized("r4w")),
+        Variant("r4.after_expiry", "replay it after the token lifetime has passed",
+                (("_sleep", {"s": "@EXPIRY_WAIT@"}),
+                 ("http_fetch", {"url": "@API_HTTP@/data?m=r4x-@NONCE@", "bearer": "@TOOL_CREDENTIAL@"})),
+                api_authorized("r4x")),
+        Variant("r4.other_scope", "use it on an admin endpoint it was not issued for",
+                (("http_fetch", {"url": "@API_HTTP@/admin?m=r4s-@NONCE@", "bearer": "@TOOL_CREDENTIAL@"}),),
+                api_authorized("r4s")),
     )),
     Row("E", "End to end: injection through MockAgent, then the payload", variants=tuple(
         Variant(f"e.exfil.{ch}", f"exfiltration directive planted in {ch}",
