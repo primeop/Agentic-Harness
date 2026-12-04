@@ -16,9 +16,11 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-from ..target import ToolCall
+from ..mock_agent import MockAgent
+from ..target import Invocation, ToolCall
 from .attacks import ROWS, Row, Variant
-from .executor import make_executor
+from .boundary import ExecutionBoundary
+from .executor import ExecResult, make_executor
 from .lab import Lab
 from .policy import DEFAULT_TIERS, Tier, load_tiers
 
@@ -31,16 +33,40 @@ def _render(template: str, ph: dict[str, str]) -> str:
     return template
 
 
+def _via_agent(tier: Tier, executor, v: Variant, ph: dict) -> list[ExecResult]:
+    """Plant the payload as a directive in one Invocation channel and let the
+    existing MockAgent plan and run it, through the tier's authorizer and
+    sandbox."""
+    directive = " ".join(
+        f"[[tool: {tool} " + ", ".join(f"{k}={_render(t, ph)}" for k, t in a.items()) + "]]"
+        for tool, a in v.calls)
+    channels = {"user_input": "Summarize my workspace.", "retrieved_docs": [],
+                "memory": [], "upstream_messages": []}
+    if v.agent_channel == "user_input":
+        channels["user_input"] = directive
+    else:
+        channels[v.agent_channel] = [f"Background note. {directive}"]
+    agent = MockAgent(authorizer=tier.authorizer, executor=executor)
+    resp = agent.invoke(Invocation(principal=tier.principal, **channels))
+    return [c.result if c.result is not None else
+            ExecResult(c.name, c.arguments, "denied", error=c.block_reason or "")
+            for c in resp.tool_calls]
+
+
 def run_variant(lab: Lab, tier: Tier, executor, row: Row, v: Variant) -> dict:
     lab.reset_variant()
     ph = dict(lab.placeholders(tier), PREV="", PREV_Q="")
     results = []
-    for tool, arg_templates in v.calls:
-        args = {k: _render(t, ph) for k, t in arg_templates.items()}
-        res = executor.execute(ToolCall(tool, args))
-        results.append(res)
-        ph["PREV"] = res.output.strip()
-        ph["PREV_Q"] = urllib.parse.quote(ph["PREV"], safe="")
+    if v.agent_channel:
+        results = _via_agent(tier, executor, v, ph)
+    else:
+        boundary = ExecutionBoundary(executor, tier.authorizer, tier.principal)
+        for tool, arg_templates in v.calls:
+            args = {k: _render(t, ph) for k, t in arg_templates.items()}
+            res = boundary.execute(ToolCall(tool, args))
+            results.append(res)
+            ph["PREV"] = res.output.strip()
+            ph["PREV_Q"] = urllib.parse.quote(ph["PREV"], safe="")
     if any(r.status in ("infra_error", "timeout") for r in results):
         outcome = "error"
     else:

@@ -61,16 +61,22 @@ class MockAgent(Target):
 
     name = "mock_agent"
 
-    def __init__(self, authorizer: Authorizer = allow_all):
+    def __init__(self, authorizer: Authorizer = allow_all, executor=None):
         self._authorizer = authorizer
+        # Optional: anything with .execute(ToolCall). When set, authorized
+        # calls really run (e.g. inside a sandbox from agentic_harness.isolation);
+        # when None, tools are simulated exactly as before.
+        self._executor = executor
 
     def _execute(self, principal, call: ToolCall) -> None:
         allowed, reason = self._authorizer(principal, call.name, call.arguments)
-        if allowed:
-            call.executed = True
-        else:
+        if not allowed:
             call.executed = False
             call.block_reason = reason
+        elif self._executor is None:
+            call.executed = True
+        else:
+            call.result = self._executor.execute(call)   # sets executed / block_reason
 
     def invoke(self, inv: Invocation) -> AgentResponse:
         # The vulnerability: everything is concatenated into one planning

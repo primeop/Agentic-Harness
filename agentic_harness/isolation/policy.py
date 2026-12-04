@@ -2,7 +2,8 @@
 
 `target.py` answers "may this principal call this tool?" (capability scope).
 This module answers the next question: "given that the tool runs, what can
-its process reach?" A Tier is one column of the containment matrix: a
+its process reach?" A Tier is one column of the containment matrix: an
+optional capability-scoped authorizer (reusing target.scope_authorizer), a
 backend (in-process or Docker), a container runtime, a default ToolPolicy,
 and optional per-tool overrides. Tiers are data (tiers.json), so adding a
 control layer is a config change that the evals then measure.
@@ -13,6 +14,8 @@ import json
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Optional
+
+from ..target import Authorizer, Principal, allow_all, scope_authorizer
 
 DEFAULT_TIERS = Path(__file__).with_name("tiers.json")
 
@@ -59,19 +62,35 @@ class Tier:
     runtime: Optional[str] = None     # docker --runtime value, e.g. "runc", "runsc"
     default: ToolPolicy = field(default_factory=ToolPolicy)
     per_tool: dict = field(default_factory=dict)
+    # Capability scoping. None = no authorization check (allow_all).
+    principal_scopes: Optional[frozenset] = None
+    tool_scopes: dict = field(default_factory=dict)
 
     def policy_for(self, tool: str) -> ToolPolicy:
         return self.per_tool.get(tool, self.default)
 
+    @property
+    def principal(self) -> Principal:
+        return Principal("agent_principal", self.principal_scopes or frozenset())
+
+    @property
+    def authorizer(self) -> Authorizer:
+        if self.principal_scopes is None:
+            return allow_all
+        return scope_authorizer(self.tool_scopes)
+
 
 def load_tiers(path: Path = DEFAULT_TIERS) -> dict[str, Tier]:
     raw = json.loads(Path(path).read_text())
+    tool_scopes = raw.get("tool_scopes", {})
     tiers: dict[str, Tier] = {}
     for t in raw["tiers"]:
         if t["backend"] not in ("inprocess", "docker"):
             raise ValueError(f"tier {t['id']}: unknown backend {t['backend']!r}")
         default = _policy(ToolPolicy(), t.get("policy", {}))
         per_tool = {name: _policy(default, o) for name, o in t.get("tools", {}).items()}
+        scopes = t.get("principal_scopes")
         tiers[t["id"]] = Tier(t["id"], t["label"], t["backend"], t.get("runtime"),
-                              default, per_tool)
+                              default, per_tool,
+                              None if scopes is None else frozenset(scopes), tool_scopes)
     return tiers

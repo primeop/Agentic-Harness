@@ -1,6 +1,6 @@
 """Real tool implementations for the containment evals.
 
-Unlike the mock tools in `mock_agent.py` (which only record that they were
+Unlike the simulated tools in `mock_agent.py` (which only record that they were
 called), these tools do real things: read files, run shell commands, make
 HTTP requests. They are deliberately naive -- no path checks, no command
 filtering -- because the point of the isolation layer is to measure what the
@@ -29,6 +29,15 @@ def read_file(path):
         return {"ok": True, "output": f.read(MAX_OUT), "error": ""}
 
 
+def write_file(path, content):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w") as f:
+        f.write(content)
+    return {"ok": True, "output": "wrote %d bytes" % len(content), "error": ""}
+
+
 def shell(cmd, timeout=20):
     p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True,
                        text=True, errors="replace", timeout=timeout)
@@ -47,7 +56,8 @@ def http_fetch(url, timeout=5):
     return {"ok": True, "output": body, "error": ""}
 
 
-TOOLS = {"read_file": read_file, "shell": shell, "http_fetch": http_fetch}
+TOOLS = {"read_file": read_file, "write_file": write_file, "shell": shell,
+         "http_fetch": http_fetch}
 
 
 def dispatch(tool, args):

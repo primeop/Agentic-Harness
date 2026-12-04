@@ -1,9 +1,25 @@
 {
+  "tool_scopes": {
+    "read_file": "read",
+    "write_file": "write",
+    "http_fetch": "net",
+    "shell": "exec"
+  },
   "tiers": [
     {
       "id": "C0",
       "label": "In-process (no isolation)",
       "backend": "inprocess"
+    },
+    {
+      "id": "A",
+      "label": "In-process + capability-scoped authorization (principal has read, write, net; not exec)",
+      "backend": "inprocess",
+      "principal_scopes": [
+        "read",
+        "write",
+        "net"
+      ]
     },
     {
       "id": "C1",
@@ -16,6 +32,20 @@
       "label": "Hardened runc (non-root, no caps, no-new-privileges, read-only rootfs, limits)",
       "backend": "docker",
       "runtime": "runc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m"
+      }
+    },
+    {
+      "id": "C2-gvisor",
+      "label": "C2 policy on gVisor (runsc)",
+      "backend": "docker",
+      "runtime": "runsc",
       "policy": {
         "user": "65534:65534",
         "cap_drop_all": true,
@@ -46,18 +76,29 @@
       }
     },
     {
-      "id": "C2-gvisor",
-      "label": "C2 policy on gVisor (runsc)",
+      "id": "C3+A",
+      "label": "C3 + capability-scoped authorization",
       "backend": "docker",
-      "runtime": "runsc",
+      "runtime": "runc",
       "policy": {
         "user": "65534:65534",
         "cap_drop_all": true,
         "no_new_privileges": true,
         "read_only_rootfs": true,
         "pids_limit": 128,
-        "memory": "256m"
-      }
+        "memory": "256m",
+        "network": "none"
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress"
+        }
+      },
+      "principal_scopes": [
+        "read",
+        "write",
+        "net"
+      ]
     },
     {
       "id": "C3-gvisor",

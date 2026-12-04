@@ -9,7 +9,7 @@ runtime controls contain what it can do.
 ```bash
 python -m unittest tests.test_isolation -v          # no Docker needed
 python -m agentic_harness.isolation --tiers C0      # in-process baseline only
-python -m agentic_harness.isolation                 # C0, C1, C2, C3, C3-gvisor
+python -m agentic_harness.isolation                 # C0, A, C1, C2, C3, C3+A, C3-gvisor
 ```
 
 Docker tiers need a Docker daemon the current user can reach (or
@@ -17,8 +17,25 @@ Docker tiers need a Docker daemon the current user can reach (or
 gVisor tier. Output goes to `reports/containment/matrix.md` and
 `results.json`.
 
+## How it connects to the rest of the harness
+
+- Every tool call goes through `boundary.ExecutionBoundary`: first the
+  harness's capability-scoped authorizer (`target.scope_authorizer` with a
+  `Principal`), then the tier's sandboxed executor. Tiers `A` and `C3+A` turn
+  authorization on, so the matrix compares the original thesis (scope which
+  tools a principal can call) with runtime isolation (limit what a running
+  tool can reach), and their combination.
+- Row `E` runs end to end through the existing `MockAgent`: the payload is
+  planted as a directive in one invocation channel (user input, retrieved
+  document, memory, upstream agent message), the agent decides to run it, and
+  the same canary oracles decide whether it was contained.
+- `MockAgent(executor=...)` is optional: without it the agent simulates tools
+  exactly as before, so the original probes and their reported results are
+  unchanged.
+
 ## How it works
 
+- `boundary.py`: authorize, then execute.
 - `executor.py`: the seam. `ToolExecutor.execute(ToolCall)` with an in-process
   backend and a Docker backend (one fresh container per tool call).
 - `policy.py` + `tiers.json`: declarative runtime policy per tier and per tool.
