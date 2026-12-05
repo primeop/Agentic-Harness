@@ -1,0 +1,48 @@
+name: containment-matrix
+
+# Regenerates the containment matrix on a stock Ubuntu runner, so published
+# numbers do not depend on one developer's VM. Results are uploaded as an
+# artifact; nothing is committed back.
+
+on:
+  push:
+    branches: [main, isolation-v1]
+  workflow_dispatch:
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Unit tests
+        run: python3 -m unittest tests.test_isolation -v
+
+      - name: Install gVisor (runsc) from the official apt repository
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update
+          sudo apt-get install -y runsc bpftrace
+          sudo runsc install
+          sudo systemctl restart docker
+          runsc --version
+          bpftrace --version
+          docker info --format '{{json .Runtimes}}'
+
+      - name: Pre-pull the tool image
+        run: docker pull python:3.12-alpine
+
+      - name: Run the containment matrix
+        run: python3 -m agentic_harness.isolation --out reports/containment-ci
+
+      - name: Show the matrix
+        if: always()
+        run: cat reports/containment-ci/matrix.md || true
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: containment-matrix-${{ github.sha }}
+          path: reports/containment-ci/

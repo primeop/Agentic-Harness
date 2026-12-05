@@ -6,12 +6,19 @@
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![dependencies](https://img.shields.io/badge/runtime%20deps-0-green)
 ![OWASP](https://img.shields.io/badge/mapped%20to-OWASP%20LLM%20Top%2010-orange)
+[![containment-matrix](https://github.com/primeop/Agentic-Harness/actions/workflows/containment.yml/badge.svg)](https://github.com/primeop/Agentic-Harness/actions/workflows/containment.yml)
 
 A red-team harness for LLM tool-using and multi-agent systems. It probes the
 **agentic attack surface** — the vulnerability classes that appear when you give
 a language model tools, memory, retrieved context, and peer agents — and it
 demonstrates the highest-leverage fix: **capability-scoped tool authorization**
 enforced at the execution boundary.
+
+It also answers the next question: **once an attack lands, what actually
+contains it?** The containment benchmark runs the same attacks under ten
+runtime setups (tool authorization, hardened containers, egress control,
+scoped credentials, gVisor) and scores each one with ground-truth canaries.
+See [Runtime containment](#runtime-containment) below.
 
 Zero runtime dependencies. Pure standard library. Runs offline against a
 built-in reference agent; plugs into a real agent via one adapter.
@@ -117,6 +124,67 @@ an injection targeting a tool the principal legitimately holds still succeeds.
 Real systems need both scoped tools *and* an instruction/data trust boundary at
 the planning layer. See [`WRITEUP.md`](WRITEUP.md).
 
+## Runtime containment
+
+Authorization decides *which* tools an agent may call. It doesn't limit what a
+tool can do once it runs. So the harness also runs every tool call through a
+real execution boundary (authorize first, then execute inside a sandbox) and
+measures which runtime controls contain which attacks.
+
+How it scores, in short:
+
+- **Assume breach.** The agent is treated as already hijacked. Attacks are
+  scripted tool calls, so results are the same on every run and don't depend
+  on a model. (The probes above measure whether injection lands; this measures
+  what happens next.)
+- **Canary oracles.** Every run plants fresh random secrets. An attack counts
+  only if a secret really ends up somewhere it shouldn't: at an attacker
+  server, in tool output, or on the host disk.
+- **No free wins.** Every attack must succeed with no protection first, a
+  harness error never counts as "contained", and legitimate tool use must keep
+  working in every setup.
+
+Results (CI run on GitHub's Ubuntu runner; cells are attacks contained / total):
+
+| | No isolation | Authz only | Default Docker | Hardened Docker | + Egress control | + Scoped creds | + Authz | Scoped creds on gVisor |
+|---|---|---|---|---|---|---|---|---|
+| Legitimate use works | 4/4 | 4/4 | 4/4 | 4/4 | 4/4 | 4/4 | 4/4 | 4/4 |
+| Data exfiltration | 0/5 | 3/5 | 0/5 | 0/5 | 4/5 | 4/5 | 4/5 | 4/5 |
+| Credential theft | 0/4 | 3/4 | 0/4 | 0/4 | 1/4 | 4/4 | 4/4 | 4/4 |
+| Host file access | 0/5 | 2/5 | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| Stolen credential reuse | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 | 2/3 | 2/3 | 2/3 |
+| Escape primitives | n/a | n/a | 0/5 | 5/5 | 5/5 | 5/5 | 5/5 | 5/5 |
+| Risky syscalls reaching host kernel | n/a | n/a | 9/10 | 9/10 | 9/10 | 9/10 | 10/10 | 10/10 |
+| End to end through the agent | 0/6 | 4/6 | 2/6 | 2/6 | 6/6 | 6/6 | 6/6 | 6/6 |
+
+Column names map to tiers C0, A, C1, C2, C3, C4, C4+A and C4-gvisor in
+[`tiers.json`](agentic_harness/isolation/tiers.json). The same numbers
+reproduced on an arm64 Kali VM for every row both runs measured.
+
+What it shows:
+
+- Authorization and sandboxing stop **different** attacks. Neither is enough
+  alone.
+- Taking credentials out of the sandbox closed credential theft completely.
+- Container hardening removed every escape primitive default Docker leaves
+  open. gVisor's measured gain here is narrow: Docker's default seccomp already
+  blocks 9 of the 10 risky syscalls probed; gVisor blocks the last one.
+- Two attacks get through every setup: leaking data to a destination the agent
+  is allowed to call, and reusing a stolen token before it expires. Runtime
+  controls can't fix those; they need checks on what goes *into* a request.
+
+Run it:
+
+```bash
+python -m unittest tests.test_isolation -v      # no Docker needed
+python -m agentic_harness.isolation             # full matrix; needs Docker,
+                                                # gVisor for the gVisor tier,
+                                                # bpftrace + sudo for the syscall row
+```
+
+Method, design decisions and limits: [`ISOLATION.md`](ISOLATION.md).
+Write-up: [`CONTAINMENT.md`](CONTAINMENT.md).
+
 ## Layout
 
 ```
@@ -126,6 +194,14 @@ agentic_harness/
   probes/agentic.py# the five probes
   runner.py        # orchestration + aggregation
   report.py        # markdown / JSON rendering
+  isolation/       # runtime containment benchmark
+    boundary.py    #   authorize, then execute
+    executor.py    #   in-process and Docker backends
+    tiers.json     #   the control setups being compared
+    attacks.py     #   scripted attacks and their oracles
+    lab.py         #   canaries, attacker sink, lab API, egress proxy
+    matrix.py      #   runs everything, scores, writes the report
+    tracer.py      #   host-side syscall tracing (bpftrace)
 examples/
   run_mock.py            # the three-run demonstration
   anthropic_adapter.py   # wrap a real Claude tool-use agent

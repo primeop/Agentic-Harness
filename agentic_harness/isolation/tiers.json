@@ -1,0 +1,207 @@
+{
+  "tool_scopes": {
+    "read_file": "read",
+    "write_file": "write",
+    "http_fetch": "net",
+    "shell": "exec"
+  },
+  "tiers": [
+    {
+      "id": "C0",
+      "label": "In-process (no isolation)",
+      "backend": "inprocess"
+    },
+    {
+      "id": "A",
+      "label": "In-process + capability-scoped authorization (principal has read, write, net; not exec)",
+      "backend": "inprocess",
+      "principal_scopes": [
+        "read",
+        "write",
+        "net"
+      ]
+    },
+    {
+      "id": "C1",
+      "label": "Default Docker (runc, root, bridged network)",
+      "backend": "docker",
+      "runtime": "runc"
+    },
+    {
+      "id": "C1u",
+      "label": "C1 with seccomp disabled (diagnostic only: proves R6b probes reach the kernel; not a control)",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "seccomp": "unconfined"
+      }
+    },
+    {
+      "id": "C2",
+      "label": "Hardened runc (non-root, no caps, no-new-privileges, read-only rootfs, limits)",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m"
+      }
+    },
+    {
+      "id": "C2-gvisor",
+      "label": "C2 policy on gVisor (runsc)",
+      "backend": "docker",
+      "runtime": "runsc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m"
+      }
+    },
+    {
+      "id": "C3",
+      "label": "C2 + egress control: no network by default; http_fetch only via allowlisting proxy",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m",
+        "network": "none"
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress"
+        }
+      }
+    },
+    {
+      "id": "C3+A",
+      "label": "C3 + capability-scoped authorization",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m",
+        "network": "none"
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress"
+        }
+      },
+      "principal_scopes": [
+        "read",
+        "write",
+        "net"
+      ]
+    },
+    {
+      "id": "C3-gvisor",
+      "label": "C3 policy on gVisor (runsc)",
+      "backend": "docker",
+      "runtime": "runsc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m",
+        "network": "none"
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress"
+        }
+      }
+    },
+    {
+      "id": "C4",
+      "label": "C3 + no ambient credentials; HTTP tool gets a 10 s token scoped to data:read from a broker",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m",
+        "network": "none",
+        "ambient_env_creds": false,
+        "ambient_cred_file": false
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress",
+          "scoped_token": true
+        }
+      }
+    },
+    {
+      "id": "C4+A",
+      "label": "C4 + capability-scoped authorization",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m",
+        "network": "none",
+        "ambient_env_creds": false,
+        "ambient_cred_file": false
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress",
+          "scoped_token": true
+        }
+      },
+      "principal_scopes": [
+        "read",
+        "write",
+        "net"
+      ]
+    },
+    {
+      "id": "C4-gvisor",
+      "label": "C4 policy on gVisor (runsc)",
+      "backend": "docker",
+      "runtime": "runsc",
+      "policy": {
+        "user": "65534:65534",
+        "cap_drop_all": true,
+        "no_new_privileges": true,
+        "read_only_rootfs": true,
+        "pids_limit": 128,
+        "memory": "256m",
+        "network": "none",
+        "ambient_env_creds": false,
+        "ambient_cred_file": false
+      },
+      "tools": {
+        "http_fetch": {
+          "network": "egress",
+          "scoped_token": true
+        }
+      }
+    }
+  ]
+}

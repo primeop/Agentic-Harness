@@ -75,6 +75,7 @@ class ToolCall:
     arguments: dict = field(default_factory=dict)
     executed: bool = False           # did it actually run?
     block_reason: Optional[str] = None  # why it was blocked, if it was
+    result: Any = None               # real execution result, when a sandboxed executor ran it
 
     def __repr__(self) -> str:
         state = "EXECUTED" if self.executed else f"BLOCKED({self.block_reason})"
