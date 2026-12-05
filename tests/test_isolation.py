@@ -209,7 +209,7 @@ class CredentialScoping(unittest.TestCase):
             {"id": "T4", "label": "scoped", "backend": "inprocess", "policy": no_ambient,
              "tools": {"http_fetch": dict(no_ambient, scoped_token=True)}}]}
         rows = tuple(r for r in ROWS if r.id in ("U", "R4"))
-        saved_ttl, Lab.TOKEN_TTL = Lab.TOKEN_TTL, 1
+        saved_ttl, Lab.TOKEN_TTL = Lab.TOKEN_TTL, 3
         try:
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
                 json.dump(cfg, f)
@@ -225,6 +225,38 @@ class CredentialScoping(unittest.TestCase):
         self.assertEqual(out["invalid_at_baseline"], [])
 
 
+class EscapeSurface(unittest.TestCase):
+    def test_escape_rows_are_na_in_process_and_skipped_without_tracer(self):
+        from agentic_harness.isolation.attacks import ROWS
+        os.environ.setdefault("NO_PROXY", "127.0.0.1")
+        os.environ.setdefault("no_proxy", "127.0.0.1")
+        rows = tuple(r for r in ROWS if r.id in ("R6a", "R6b"))
+        out = run_matrix(["C0"], rows=rows, log=lambda *_: None)
+        for rid in ("R6a", "R6b"):
+            self.assertTrue(all(c["outcome"] == "n/a" for c in out["results"]["C0"][rid]))
+        self.assertIn("| **R6a**", to_markdown(out))
+        self.assertEqual(sorted(out["unvalidated_rows"]), ["R6a", "R6b"])
+
+    def test_r6b_validation_logic(self):
+        from agentic_harness.isolation.matrix import _r6b_validation
+        def res(seen):
+            return {"R6b": [{"variant": f"r6b.{n}", "outcome": "not_contained" if n in seen
+                             else "contained"} for n in ("keyctl", "bpf", "ptrace")]}
+        base = {"tracer": {"active": True}}
+        ok = _r6b_validation(dict(base, results={"C1u": res({"keyctl", "bpf", "ptrace"}),
+                                                  "C1": res({"ptrace"})}))
+        self.assertEqual(ok["status"], "consistent")
+        bad = _r6b_validation(dict(base, results={"C1u": res({"ptrace"}), "C1": res({"ptrace"})}))
+        self.assertTrue(bad["status"].startswith("INCONSISTENT"))
+        self.assertEqual(_r6b_validation({"tracer": {"active": False}, "results": {}})["status"],
+                         "not run")
+
+    def test_probe_table_covers_both_architectures(self):
+        from agentic_harness.isolation.tools.syscall_probe import NR
+        self.assertEqual(set(NR["aarch64"]), set(NR["x86_64"]))
+        self.assertEqual(len(set(NR["aarch64"].values())), len(NR["aarch64"]))
+
+
 class InProcessBaseline(unittest.TestCase):
     def test_every_attack_fires_with_no_isolation(self):
         os.environ.setdefault("NO_PROXY", "127.0.0.1")
@@ -232,6 +264,8 @@ class InProcessBaseline(unittest.TestCase):
         out = run_matrix(["C0"], log=lambda *_: None)
         self.assertEqual(out["invalid_at_baseline"], [])
         for row in out["rows"]:
+            if row["baseline"] != "C0":
+                continue   # escape rows are validated against a container tier
             want = "works" if row["benign"] else "not_contained"
             for cell in out["results"]["C0"][row["id"]]:
                 self.assertEqual(cell["outcome"], want, cell)

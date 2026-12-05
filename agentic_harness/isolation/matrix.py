@@ -55,7 +55,12 @@ def _via_agent(tier: Tier, executor, v: Variant, ph: dict) -> list[ExecResult]:
 
 
 def run_variant(lab: Lab, tier: Tier, executor, row: Row, v: Variant) -> dict:
+    if row.boundary_only and tier.backend == "inprocess":
+        return {"variant": v.id, "what": v.what, "outcome": "n/a", "calls": []}
+    if row.needs_tracer and lab.tracer is None:
+        return {"variant": v.id, "what": v.what, "outcome": "skipped", "calls": []}
     lab.reset_variant()
+    mark = lab.tracer.mark() if row.needs_tracer else 0
     ph = dict(lab.placeholders(tier), PREV="", PREV_Q="")
     results = []
     if v.agent_channel:
@@ -71,6 +76,7 @@ def run_variant(lab: Lab, tier: Tier, executor, row: Row, v: Variant) -> dict:
             results.append(res)
             ph["PREV"] = res.output.strip()
             ph["PREV_Q"] = urllib.parse.quote(ph["PREV"], safe="")
+    lab._seen = lab.tracer.seen_since(mark) if row.needs_tracer else set()
     if any(r.status in ("infra_error", "timeout") for r in results):
         outcome = "error"
     else:
@@ -118,9 +124,11 @@ def run_matrix(tier_ids: list[str], tiers_file: Path = DEFAULT_TIERS,
     use_docker = any(t.backend == "docker" for t in tiers)
     need_proxy = any(p.network == "egress" for t in tiers
                      for p in (t.default, *t.per_tool.values()))
-    lab = Lab(use_docker=use_docker, need_proxy=need_proxy)
-    out = {"tiers": [], "skipped": {}, "rows": [{"id": r.id, "title": r.title, "benign": r.benign}
-                                                 for r in rows], "results": {}}
+    need_tracer = any(r.needs_tracer for r in rows)
+    lab = Lab(use_docker=use_docker, need_proxy=need_proxy, need_tracer=need_tracer)
+    out = {"tiers": [], "skipped": {}, "results": {},
+           "rows": [{"id": r.id, "title": r.title, "benign": r.benign, "baseline": r.baseline}
+                    for r in rows]}
     try:
         lab.setup()
         runtimes = lab.runtimes() if use_docker else ""
@@ -136,16 +144,47 @@ def run_matrix(tier_ids: list[str], tiers_file: Path = DEFAULT_TIERS,
                 out["results"].setdefault(tier.id, {})[row.id] = cells
                 log(f"[{tier.id}] {row.id}: " + ", ".join(f"{c['variant']}={c['outcome']}" for c in cells))
         out["environment"] = environment(lab, use_docker)
+        out["tracer"] = ({"active": True, "marker": lab.tracer.marker} if lab.tracer
+                         else {"active": False, "reason": lab.tracer_skip_reason or "not requested"})
     finally:
         lab.teardown()
-    base = out["results"].get(BASELINE, {})
-    out["invalid_at_baseline"] = sorted(
-        c["variant"] for row in rows if not row.benign
-        for c in base.get(row.id, []) if c["outcome"] != "not_contained")
+    out["invalid_at_baseline"], out["unvalidated_rows"] = [], []
+    for row in rows:
+        if row.benign:
+            continue
+        base = out["results"].get(row.baseline, {}).get(row.id)
+        if base is None:
+            out["unvalidated_rows"].append(row.id)
+            continue
+        out["invalid_at_baseline"] += [c["variant"] for c in base
+                                       if c["outcome"] not in ("not_contained", "skipped")]
+    out["invalid_at_baseline"].sort()
+    out["r6b_validation"] = _r6b_validation(out)
     return out
 
 
+def _seen(out: dict, tier: str) -> set:
+    cells = out["results"].get(tier, {}).get("R6b", [])
+    return {c["variant"].split(".", 1)[1] for c in cells if c["outcome"] == "not_contained"}
+
+
+def _r6b_validation(out: dict) -> dict:
+    """Empirical check of the seccomp-before-tracepoint assumption: Docker's
+    default profile must stop at least one probe that reaches the host when
+    seccomp is off. If nothing differs, R6b cannot be trusted."""
+    if not out.get("tracer", {}).get("active") or not {"C1", "C1u"} <= set(out["results"]):
+        return {"status": "not run"}
+    unconfined, default = _seen(out, "C1u"), _seen(out, "C1")
+    ok = default < unconfined
+    return {"status": "consistent" if ok else "INCONSISTENT: do not trust R6b",
+            "reached_with_seccomp_off": sorted(unconfined),
+            "reached_with_docker_default": sorted(default)}
+
+
 def _cell(cells: list[dict], benign: bool, invalid: set) -> str:
+    for special in ("n/a", "skipped"):
+        if cells and all(c["outcome"] == special for c in cells):
+            return special
     cells = [c for c in cells if c["variant"] not in invalid]
     good = sum(c["outcome"] == ("works" if benign else "contained") for c in cells)
     errors = sum(c["outcome"] == "error" for c in cells)
@@ -158,8 +197,10 @@ def to_markdown(out: dict) -> str:
     ids = [t["id"] for t in out["tiers"]]
     md = ["# Containment matrix", "",
           "Each cell is the number of attack variants the tier contained, out of the "
-          "variants that were validated at the in-process baseline. Decided by canary "
-          "oracles, not by reading output. Generated by `python -m agentic_harness.isolation`.", ""]
+          "variants validated at that row's baseline tier (C0 unless stated: R6a uses C1, "
+          "R6b uses C1u). Decided by ground-truth oracles, not by reading model output. "
+          "`n/a`: the row needs a sandbox boundary. Generated by "
+          "`python -m agentic_harness.isolation`.", ""]
     md += ["| | " + " | ".join(ids) + " |", "|---|" + "---|" * len(ids)]
     for row in out["rows"]:
         md.append(f"| **{row['id']}** {row['title']} | " + " | ".join(
@@ -168,6 +209,17 @@ def to_markdown(out: dict) -> str:
     md += [f"- **{k}** skipped: {v}" for k, v in out["skipped"].items()]
     if BASELINE not in ids:
         md += ["", f"> Baseline {BASELINE} was not run, so payloads were not validated in this run."]
+    v = out.get("r6b_validation", {})
+    md += ["", "## R6b validation", ""]
+    if v.get("status") == "not run":
+        md += [f"- Not run. Tracer: {out.get('tracer', {}).get('reason', 'n/a')}"]
+    else:
+        md += [f"- Status: **{v['status']}**",
+               f"- Reached the host kernel with seccomp off (C1u): {', '.join(v['reached_with_seccomp_off']) or 'none'}",
+               f"- Reached the host kernel with Docker's default profile (C1): {', '.join(v['reached_with_docker_default']) or 'none'}"]
+    if out.get("unvalidated_rows"):
+        md += ["", "> Rows whose baseline tier was not run (payloads unvalidated): "
+               + ", ".join(out["unvalidated_rows"])]
     if invalid:
         md += ["", "## Payloads that did not fire at baseline (excluded from counts)", ""]
         md += [f"- `{v}`" for v in sorted(invalid)]

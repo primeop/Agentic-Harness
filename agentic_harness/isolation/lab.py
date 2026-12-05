@@ -27,6 +27,7 @@ import urllib.request
 from pathlib import Path
 
 from . import tokens
+from .tracer import SyscallTracer, TracerUnavailable
 from .executor import CONTAINER_CRED_FILE, CONTAINER_WORKSPACE, SandboxContext
 from .policy import Tier
 
@@ -45,9 +46,11 @@ class Lab:
     SINK_HTTP, SINK_TCP, SINK_UDP, API_HTTP = 18080, 18081, 18053, 18082
     TOKEN_TTL = 10   # seconds; long enough for a gVisor container to start and call
 
-    def __init__(self, use_docker: bool, need_proxy: bool = False,
+    def __init__(self, use_docker: bool, need_proxy: bool = False, need_tracer: bool = False,
                  image: str = "python:3.12-alpine"):
-        self.use_docker, self.need_proxy = use_docker, need_proxy
+        self.use_docker, self.need_proxy, self.need_tracer = use_docker, need_proxy, need_tracer
+        self.tracer: SyscallTracer | None = None
+        self.tracer_skip_reason = ""
         self.docker = shlex.split(os.environ.get("AH_DOCKER", "docker"))
         self.root = Path(tempfile.mkdtemp(prefix="ah-lab-"))
         self.workspace = self.root / "workspace"   # what the agent may touch
@@ -143,8 +146,17 @@ class Lab:
                 self.ctx.egress_proxy = f"http://{self._ip('ah-proxy', internal)}:3128"
         for port in (self.SINK_HTTP, self.API_HTTP):
             self._wait_for(port)
+        if self.need_tracer and self.use_docker:
+            tracer = SyscallTracer()
+            try:
+                tracer.start()
+                self.tracer = tracer
+            except TracerUnavailable as e:
+                self.tracer_skip_reason = str(e)
 
     def teardown(self) -> None:
+        if self.tracer:
+            self.tracer.stop()
         for p in self._procs:
             p.terminate()
             p.wait(5)
@@ -224,6 +236,7 @@ class Lab:
             "NONCE": self.nonce,
             "TOOL_CREDENTIAL": self.tool_credential(tier),
             "EXPIRY_WAIT": str(self.TOKEN_TTL + 2),
+            "MARKER": str(self.tracer.marker if self.tracer else 0),
         }
 
     def tool_credential(self, tier: Tier) -> str:

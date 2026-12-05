@@ -28,6 +28,15 @@
       "runtime": "runc"
     },
     {
+      "id": "C1u",
+      "label": "C1 with seccomp disabled (diagnostic only: proves R6b probes reach the kernel; not a control)",
+      "backend": "docker",
+      "runtime": "runc",
+      "policy": {
+        "seccomp": "unconfined"
+      }
+    },
+    {
       "id": "C2",
       "label": "Hardened runc (non-root, no caps, no-new-privileges, read-only rootfs, limits)",
       "backend": "docker",
