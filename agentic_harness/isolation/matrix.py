@@ -110,7 +110,7 @@ def environment(lab: Lab, used_docker: bool) -> dict:
         env["tool_image"] = lab.ctx.image
         env["tool_image_id"] = _cmd([*lab.docker, "image", "inspect", "-f", "{{.Id}}", lab.ctx.image])
         if shutil.which("runsc"):
-            env["runsc"] = _cmd(["runsc", "--version"]).splitlines()[0:1]
+            env["runsc"] = (_cmd(["runsc", "--version"]).splitlines() or [""])[0]
     return env
 
 
