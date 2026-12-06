@@ -6,7 +6,7 @@ name: containment-matrix
 
 on:
   push:
-    branches: [main, isolation-v1]
+    branches: [main]
   workflow_dispatch:
 
 jobs:

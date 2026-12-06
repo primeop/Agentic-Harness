@@ -1,12 +1,14 @@
 # agentic-harness
 
-![agentic-harness — the agentic attack surface is an authorization surface](assets/social-preview.png)
+![agentic-harness — red teaming and runtime containment for AI agents](assets/social-preview.png)
 
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![dependencies](https://img.shields.io/badge/runtime%20deps-0-green)
 ![OWASP](https://img.shields.io/badge/mapped%20to-OWASP%20LLM%20Top%2010-orange)
 [![containment-matrix](https://github.com/primeop/Agentic-Harness/actions/workflows/containment.yml/badge.svg)](https://github.com/primeop/Agentic-Harness/actions/workflows/containment.yml)
+
+> Built with AI pair-programming; design, experiments and analysis are mine.
 
 A red-team harness for LLM tool-using and multi-agent systems. It probes the
 **agentic attack surface** — the vulnerability classes that appear when you give
