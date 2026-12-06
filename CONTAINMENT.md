@@ -1,6 +1,6 @@
 # What actually stops a hijacked AI agent?
 
-*I ran the same attacks against an AI agent under ten different setups to see which protections hold up once the agent has already been tricked.*
+*I ran the same attacks against an AI agent under ten different setups to see which protections hold up once the agent has already been tricked!*
 
 ## The question
 
